@@ -76,28 +76,28 @@ vec2 disp(vec2 p){
     float q = 3.0/(uc + 0.30);
     float rip = sin(q*5.0 + p.x*0.013 + 2.*uTau + 1.3*sin(p.x*0.0041 + uTau))
               + 0.6*sin(q*8.3 - p.x*0.021 - 3.*uTau + 2.1*sin(p.x*0.0063 - uTau + 1.));
-    d.x += wb * (1. - smoothstep(0.9, 1.25, u)) * (0.25 + 0.75*uc) * 0.95 * rip;
+    d.x += wb * (1. - smoothstep(0.9, 1.25, u)) * (0.25 + 0.75*uc) * 1.7 * rip;
     // swell: long travelling waves lift and lower the crests and the waterline
-    float sw = 2.6*sin(p.x*PI2/820. - uTau + 0.6) + 1.5*sin(p.x*PI2/470. + 2.*uTau + 2.2)
-             + 0.8*sin(p.x*PI2/233. - 3.*uTau + 4.0);
+    float sw = 1.6*(2.6*sin(p.x*PI2/820. - uTau + 0.6) + 1.5*sin(p.x*PI2/470. + 2.*uTau + 2.2)
+             + 0.8*sin(p.x*PI2/233. - 3.*uTau + 4.0));
     d.y += smoothstep(0.05, 1.0, u) * uc * below * sw;
   }
   // whale: body wave travelling head -> fluke, breath, pectoral fin; weighted by the soft envelope
   float env = texture(uM1, p/R).a;
   if(env > 0.001){
     float a = clamp((p.x - 1560.)/880., 0., 1.);
-    float amp = 0.7 + 6.8*pow(smoothstep(0.30, 1.0, a), 1.5);
+    float amp = 1.6 + 17.0*pow(smoothstep(0.30, 1.0, a), 1.5);
     vec2 w = vec2(0., amp*sin(uTau - 2.4*a + 0.4));
     w.x += 0.25*amp*cos(uTau - 2.4*a + 0.4) * smoothstep(0.5, 1., a);
-    w.y += 1.4*sin(uTau + 2.0);                                   // whole-body bob
+    w.y += 4.5*sin(uTau + 2.0);                                   // whole-body bob
     // breath: the chest swells about the body axis
     float chest = exp(-pow((p.x - 1760.)/170., 2.));
     float yc = 1128. + (p.x - 1760.)*0.02;
-    w.y += (p.y - yc) * 0.011 * chest * sin(uTau + 3.3) * (1. - smoothstep(60., 120., abs(p.y - yc)));
+    w.y += (p.y - yc) * 0.022 * chest * sin(uTau + 3.3) * (1. - smoothstep(60., 120., abs(p.y - yc)));
     // pectoral fin: a small rotation about the shoulder
     vec2 r = p - vec2(1742., 1178.);
     float fin = exp(-dot(p - vec2(1850.,1258.), p - vec2(1850.,1258.))/(2.*85.*85.)) * smoothstep(-70., 30., r.y);
-    w += fin * 0.011 * sin(uTau - 1.1) * vec2(-r.y, r.x);
+    w += fin * 0.030 * sin(uTau - 1.1) * vec2(-r.y, r.x);
     d -= env * w;
   }
   return d * uFx;
@@ -150,7 +150,7 @@ void main(){
     vec2 rv = p - vec2(2500., -50.);
     float th = atan(rv.x, rv.y) + 0.012*sin(uTau + rv.y*0.003);
     float sh = 0.62*loopn(th*16., 0.55, 0.) + 0.38*loopn(th*41. + 9., 0.8, 2.1);
-    float shg = 0.36*sh;
+    float shg = 0.80*sh;
     col += m2.rgb * shg;
     // caustic glint on the whale's back
     float ca = loopn(ps.x*0.021 + ps.y*0.013, 0.9, 4.2);
@@ -168,16 +168,16 @@ void main(){
     }
     // bioluminescent crests: a slow glow travelling along the wave line
     float cg = sin(ps.x*0.0105 - 2.*uTau + 2.5*sin(ps.x*0.0031 + uTau)) * (0.6 + 0.4*sin(ps.x*0.0047 + uTau + 1.));
-    col *= 1. + m1.g * 0.26 * cg;
+    col *= 1. + m1.g * 0.45 * cg;
     // the painting's own specks twinkle a little
     col *= 1. + m3.r * (0.26*sin(uTau + PI2*3.*vn2(p/160. + 5.)) + 0.14*sin(2.*uTau + PI2*3.*vn2(p/130. + 29.)));
 
     // drifting plankton, three depths; the far layer passes behind the whale
     float uw = smoothstep(20., 150., p.y - surf);
     if(uw > 0.){
-      vec3 pl = plankton(p, 84., 0.85, 2.2, 0.34, 1., 0.70) * (1. - m1.b);
-      pl += plankton(p, 150., 1.25, 4.5, 0.50, 2., 0.55) * (1. - 0.5*m1.b);
-      pl += plankton(p, 300., 2.3, 8.0, 0.16, 3., 0.45);
+      vec3 pl = plankton(p, 84., 0.95, 4.0, 0.60, 1., 0.75) * (1. - m1.b);
+      pl += plankton(p, 150., 1.35, 8.0, 0.85, 2., 0.60) * (1. - 0.5*m1.b);
+      pl += plankton(p, 300., 2.5, 14.0, 0.30, 3., 0.50);
       col += pl * uw;
     }
     // top 4%: keep the bar zone exactly the painting's plain dark

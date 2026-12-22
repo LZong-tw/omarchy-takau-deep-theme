@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Kaohsiung Harbour at the waterline -- animated wallpaper, drawn entirely by code.
 
-Usage (python = a venv with the packages in source/README.md):
+Usage (python = the Python of a virtual environment with the packages in source/README.md):
   kaohsiung_waterline.py still  OUT.png [phase]        one 2560x1600 frame (8 bit, dithered)
   kaohsiung_waterline.py sheet  OUTDIR                 stills, crops, contact sheet, diffs
+  kaohsiung_waterline.py landmarks OUTDIR              frame 0 + full-resolution crops of the landmarks
+  kaohsiung_waterline.py bake   OUT.png                the far scene only (2x, no GL), for checking shapes
   kaohsiung_waterline.py preview OUT.mp4 [step] [div]  small quick preview (x264)
   kaohsiung_waterline.py video  OUT.mp4 [nframes]      full 2560x1600 HEVC Main10 loop
 
-Everything is deterministic (fixed seeds).  The static far scene (sky, hills,
-city, 85 Sky Tower, cranes) is rasterised once with numpy/OpenCV at 4x and kept
+Everything is deterministic (fixed seeds).  The view is a composite in the real
+left-to-right order seen from the Third Canal looking east: Pier-2 warehouses, Dagang
+Bridge, Kaohsiung Music Center, 85 Sky Tower (see "geometry of the view").
+The static far scene (sky, city, landmarks, canal banks) is rasterised once with numpy/OpenCV at 4x and kept
 at 2x; a fragment shader then draws every frame: the far scene, its wave-broken
 reflection, the meniscus and the deep water.  All motion is a function of
 phase = frame / N with whole numbers of cycles, so the loop is exact.
@@ -115,12 +119,13 @@ def sky_rgb(x, h):
     hor = TEAL * 0.80 + ABYSS * 0.3
     k = np.exp(-t * 3.6)
     col = zen[None, None, :] + (hor - zen)[None, None, :] * k[..., None]
-    # light domes over the city (right) and the port (left)
-    g1 = np.exp(-((x - 1830.0) / 620.0) ** 2) * np.exp(-t * 7.5)
-    g2 = np.exp(-((x - 520.0) / 520.0) ** 2) * np.exp(-t * 9.0)
+    # light domes over the city behind the bay and over Yancheng (left)
+    g1 = np.exp(-((x - 1420.0) / 660.0) ** 2) * np.exp(-t * 7.5)
+    g2 = np.exp(-((x - 600.0) / 520.0) ** 2) * np.exp(-t * 9.0)
     g3 = np.exp(-((x - 1250.0) / 900.0) ** 2) * np.exp(-t * 14.0)
+    g1 = g1 + 1.0 * np.exp(-((x - T85_X) / 300.0) ** 2) * np.exp(-t * 3.2)
     dome = (AMBER * 0.016 + TEAL * 0.25)
-    col = col + (g1 * 1.9 + g2 * 1.3 + g3 * 0.8)[..., None] * dome[None, None, :]
+    col = col + (g1 * 1.9 + g2 * 1.0 + g3 * 0.8)[..., None] * dome[None, None, :]
     return col.astype(np.float32)
 
 
@@ -264,29 +269,153 @@ def city(mask, E, rng, xa, xb, hfun, wr, gap_p, dim, win=1.0, lit=1.0):
         x += w + rng.uniform(-1.0, 2.5)
 
 
-TOWER_X, TOWER_H = 1838.0, 322.0
-TOWER_W = TOWER_H * 0.345
+# ----------------------------------------------------------------------------
+# geometry of the view
+#
+# A composite, not one photograph.  The left-to-right ORDER is the real one seen from the
+# Penglai side of the Third Canal looking east (ref dagang-bridge/yam1.jpg): Pier-2 warehouses,
+# Dagang Bridge, Kaohsiung Music Center, the city of Lingya, 85 Sky Tower.  The Music Center is
+# seen from the west as in yam1 / views/nsq9 (tall tower left, low tower right, hall behind on
+# the left) -- NOT the mirrored postcard view from the Love River bay.  Two liberties: the bridge
+# is turned broadside and set further away (so 85 Sky Tower stays the tallest thing), and the far
+# container cranes on the right are closer than in life.
+# ----------------------------------------------------------------------------
+PXDEG = 38.0
+VIEW_C = 110.0
 
 
-def tower_parts():
-    cx, Hh, Wd = TOWER_X, TOWER_H, TOWER_W
-    g = 0.25 * Wd
-    parts = []
-    # wings (outer shoulders stepped down), full height to 0.41H
-    for sgn in (-1, 1):
-        xi, xo = cx + sgn * g / 2, cx + sgn * Wd / 2
-        xs = cx + sgn * (Wd / 2 - 0.085 * Wd)
-        parts.append([(xi, 0), (xo, 0), (xo, 0.365 * Hh), (xs, 0.365 * Hh), (xs, 0.41 * Hh), (xi, 0.41 * Hh)])
-    # bridge that closes the tall gap (slightly chamfered underside)
-    ch = 0.03 * Wd
-    parts.append([(cx - g / 2, 0.325 * Hh - ch), (cx - g / 2 + ch, 0.325 * Hh), (cx + g / 2 - ch, 0.325 * Hh),
-                  (cx + g / 2, 0.325 * Hh - ch), (cx + g / 2, 0.42 * Hh), (cx - g / 2, 0.42 * Hh)])
-    steps = [(0.41, 0.435, 0.385), (0.435, 0.46, 0.335), (0.46, 0.775, 0.288), (0.775, 0.82, 0.250),
-             (0.82, 0.862, 0.208), (0.862, 0.90, 0.162), (0.90, 0.935, 0.118), (0.935, 0.965, 0.078)]
-    for h0, h1, hw in steps:
-        parts.append([(cx - hw * Wd, h0 * Hh), (cx + hw * Wd, h0 * Hh), (cx + hw * Wd, h1 * Hh), (cx - hw * Wd, h1 * Hh)])
-    parts.append([(cx - 0.05 * Wd, 0.965 * Hh), (cx + 0.05 * Wd, 0.965 * Hh), (cx + 0.012 * Wd, 1.012 * Hh), (cx - 0.012 * Wd, 1.012 * Hh)])
-    return parts, steps, g
+def bx(deg):
+    return W / 2 + (deg - VIEW_C) * PXDEG
+
+
+T85_X = 1900.0
+T85_H = 8.8 * PXDEG            # roof, px above the water line
+T85_FS = 0.93                  # horizontal squeeze of the wide face (slightly off face-on)
+T85_SLOT = 0.042               # half width of the hollow slot (wiki01: slot = 18 % of the face width)
+MC_HX, MC_HH = 1300.0, 166.0         # Music Center high tower (about half of 85's roof in frame)
+MC_LX, MC_LH = 1386.0, 110.0         # low tower
+MC_SX = 0.86                         # horizontal scale of the tower outlines
+HALL_HW, HALL_H, HALL_WALL = 96.0, 56.0, 27.0
+HALL_X = MC_HX - 12.0 - HALL_HW      # the dome meets the left flank of the high tower
+BR_XA, BR_XB = 585.0, 955.0    # deck ends of the swing span
+BR_X = BR_XA + 0.42 * (BR_XB - BR_XA)   # mast on the pivot pier: spans 42.5 m + 55 m
+BR_DECK = 15.0                 # deck top above the water line (px)
+BR_TOP = 180.0                 # mast tip (50 m; the span is 97.5 m)
+QUAY = 10.5                    # quay wall height
+PINK = lin('#e04fc8')
+VIOLET = lin('#8f7bff')
+WHITE = lin('#d3e6e6')
+LEDG = np.array([0.55, 1.0, 0.78], np.float32)     # pale green-white of the eave LEDs
+REDB = CORAL * np.array([1.0, 0.75, 0.75], np.float32)
+NEUW = lin('#e8f0ee')
+
+
+def eline(E, a, b, t, c, i):
+    cv2.line(E, _pt(*a), _pt(*b), ecol(c, i), thickness=max(1, int(round(t * SS))),
+             lineType=cv2.LINE_AA, shift=SH)
+
+
+def epolyline(E, pts, t, c, i):
+    a = np.array([_pt(x, h) for x, h in pts], np.int32)
+    cv2.polylines(E, [a], False, ecol(c, i), thickness=max(1, int(round(t * SS))),
+                  lineType=cv2.LINE_AA, shift=SH)
+
+
+def disc(img, x, h, r, val=255):
+    cv2.circle(img, _pt(x, h), int(round(r * SS * 16)), val, -1, cv2.LINE_AA, shift=SH)
+
+
+def eave(u0, v0, u1, v1, n=9, p=2.3):
+    """Concave up-curled eave from the flat end (u0, v0) to the horn tip (u1, v1)."""
+    t = np.linspace(0, 1, n)
+    return [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * a ** p) for a in t]
+
+
+def t85_shapes():
+    """85 Sky Tower, wide face.  Units of roof height; returns polygons and LED polylines.
+    Measured on refs wiki01 / wiki_night: podium to 0.12, slot 0.12-0.355, wing tops sweep from 0.53
+    at the shaft up to 0.575 at the outer corner (inside the wall line), shaft parapet concave."""
+    cx, Hh = T85_X, T85_H
+
+    def P(u, v):
+        return (cx + u * Hh * T85_FS, v * Hh)
+    polys, leds, tips = [], [], []
+    for s in (-1, 1):
+        # the wing: slot side, then a concave sweep over its full width up to the outer corner
+        e1 = eave(0.092, 0.537, 0.232, 0.575, 14, 2.7)
+        polys.append([P(s * T85_SLOT, 0), P(s * 0.232, 0)] + [P(s * u, v) for u, v in e1[::-1]]
+                     + [P(s * 0.092, 0.355), P(s * T85_SLOT, 0.355)])
+        leds.append([P(s * u, v) for u, v in e1])
+        tips.append(P(s * 0.229, 0.575))
+        tips.append(P(s * 0.090, 0.966))
+    polys.append([P(-0.275, 0), P(0.275, 0), P(0.275, 0.105), P(0.245, 0.12), P(-0.245, 0.12), P(-0.275, 0.105)])   # podium
+    # shaft + transfer floors, ending in a shallow concave parapet that rises to both corners
+    ua = np.linspace(-0.092, 0.092, 17)
+    par = [(u, 0.946 + 0.021 * abs(u / 0.092) ** 3.0) for u in ua]
+    polys.append([P(-0.092, 0.355), P(0.092, 0.355)] + [P(u, v) for u, v in par[::-1]])
+    leds.append([P(u, v) for u, v in par])
+    # the low roof behind the parapet: small, set back, unlit
+    polys.append([P(-0.058, 0.94), P(0.058, 0.94), P(0.012, 0.992), P(-0.012, 0.992)])
+    return polys, leds, tips, P
+
+
+def hexgrid(X, Y, size):
+    """Flat-top hexagon grid. Returns distance to the cell edge (px), cell hash in [0,1), local dx, dy."""
+    q = (2.0 / 3.0 * X) / size
+    r = (-1.0 / 3.0 * X + np.sqrt(3.0) / 3.0 * Y) / size
+    x3, z3 = q, r
+    y3 = -x3 - z3
+    rx, ry, rz = np.rint(x3), np.rint(y3), np.rint(z3)
+    dxq, dyq, dzq = np.abs(rx - x3), np.abs(ry - y3), np.abs(rz - z3)
+    fx = (dxq > dyq) & (dxq > dzq)
+    fz = (~fx) & (dzq > dyq)
+    rx = np.where(fx, -ry - rz, rx)
+    rz = np.where(fz, -rx - ry, rz)
+    cxh = size * 1.5 * rx
+    cyh = size * np.sqrt(3.0) * (rz + rx / 2.0)
+    dx, dy = X - cxh, Y - cyh
+    d = np.maximum(np.abs(dy), np.maximum(np.abs(0.866025 * dx + 0.5 * dy), np.abs(0.866025 * dx - 0.5 * dy)))
+    hsh = np.modf(np.abs(np.sin(rx * 127.1 + rz * 311.7 + 1.3) * 43758.5453))[0]
+    return size * 0.866025 - d, hsh.astype(np.float32), dx, dy
+
+
+def trigrid(X, Y, per, lw):
+    """Triangular lattice (three line families, parallel to the edges of hexgrid). 1 on a line."""
+    out = 0.0
+    for f in (Y, 0.866025 * X + 0.5 * Y, 0.866025 * X - 0.5 * Y):
+        a = f / per
+        d = np.abs(a - np.rint(a)) * per
+        out = np.maximum(out, np.clip(1.0 - (d - lw * 0.5) / 0.6, 0, 1))
+    return out
+
+
+# Music Center from the west (refs dagang-bridge/yam1, views/nsq9).  Each tower is a stack of
+# hexagonal-prism blocks: straight edges only (vertical, horizontal, 60 deg chamfers), with
+# step-backs.  (dx, h) in px from the tower foot; bands = (h0, h1, x of the prism's front corner).
+MC_TOWERS = (
+    (MC_HX, ((-30, 0), (-30, 41), (-39, 49), (-39, 82), (-48, 97), (-48, 139), (-32, 166), (20, 166),
+             (20, 155), (40, 155), (53, 133), (53, 101), (43, 84), (43, 56), (34, 48), (34, 0)),
+     ((0, 46, 8), (46, 83, 14), (83, 166, 24))),
+    (MC_LX, ((-26, 0), (-26, 38), (-33, 45), (-33, 78), (-15, 110), (12, 110), (25, 88), (25, 75),
+             (40, 66), (40, 41), (52, 33), (52, 0)),
+     ((0, 36, 30), (36, 70, 20), (70, 110, 6))),
+)
+# hexagonal openings: a staggered column down the head of the tall tower, two on the low tower
+# (tower, dx, h, size, kind 1 white / 2 gold)
+MC_WIN = tuple((0, (2.0 if k % 2 == 0 else 12.5), 156.0 - 10.6 * k, 5.3, 2 if k in (1, 6) else 1) for k in range(9)) \
+    + ((1, 3.0, 92.0, 7.6, 2), (1, -8.4, 85.4, 7.6, 2))
+
+
+def desat(c, k, g=1.0):
+    lum = float(c @ np.array([0.2126, 0.7152, 0.0722], np.float32))
+    return ((c * (1 - k) + lum * k) * g).astype(np.float32)
+
+MCP = desat(PINK, 0.30, 0.80)       # Music Center wash: magenta / violet, toned down for the theme
+MCV = desat(VIOLET, 0.30, 0.80)
+
+
+def hexpts(x, h, size):
+    return [(x + size * np.cos(k * np.pi / 3), max(0.0, h + size * np.sin(k * np.pi / 3))) for k in range(6)]
 
 
 def build_scene():
@@ -309,12 +438,13 @@ def build_scene():
     tt = Hh_ / HOR
     env = np.clip((tt - 0.10) / 0.12, 0, 1) * np.clip((0.80 - tt) / 0.30, 0, 1)
     cl = cl * env
-    glowx = 0.55 + 0.9 * np.exp(-((X - 1830.0) / 800.0) ** 2) + 0.5 * np.exp(-((X - 500.0) / 600.0) ** 2)
+    glowx = 0.55 + 0.9 * np.exp(-((X - 1750.0) / 800.0) ** 2) + 0.4 * np.exp(-((X - 700.0) / 600.0) ** 2)
     C += (cl * glowx * np.exp(-tt * 2.2))[..., None] * (TEAL * 0.22 + AMBER * 0.0035)[None, None, :]
     hazecol = sky_rgb(X, np.array([[3.0]], np.float32))[0]     # [W2,3]
     sil = ABYSS * 0.42
 
     E = np.zeros((H4, W4, 3), np.uint16)
+    Ex = np.zeros((H2, W2, 3), np.float32)       # procedural emission at 2x (row 0 = horizon)
     dyn = []
 
     def flush(mask, haze, extra=None, ground=0.35):
@@ -325,231 +455,465 @@ def build_scene():
         if extra is not None:
             col = col + extra
         C[:] = C + (col - C) * m2[..., None]
+        Ex[:] = Ex * (1.0 - m2)[..., None]
         return m2
 
     def occlude(mask):
         E[mask > 96] = 0
 
+    def win2(x0, x1, h0, h1):
+        """Window of the 2x grid: slices and coordinate arrays (px, height)."""
+        i0, i1 = max(0, int(x0 * 2)), min(W2, int(x1 * 2) + 1)
+        j0, j1 = max(0, int(h0 * 2)), min(H2, int(h1 * 2) + 1)
+        return (slice(j0, j1), slice(i0, i1)), xs2[None, i0:i1], hs2[j0:j1, None]
+
     x1 = np.arange(W4, dtype=np.float32) / SS
 
-    def ridge(prof, haze, tex=0.6):
-        m = np.zeros((H4, W4), np.uint8)
-        prof = np.maximum(prof, 0)
-        pts = np.stack([x1, prof], 1)
-        a_ = np.array([_pt(x, h) for x, h in pts[::2]] + [_pt(W + 2, -2), _pt(-2, -2)], np.int32)
-        cv2.fillPoly(m, [a_], 255, lineType=cv2.LINE_AA, shift=SH)
-        occlude(m)
-        flush(m, haze)
-        return prof
-
-    # --- far ridge -------------------------------------------------------
-    pr = 16 + 36 * fbm1(rng, W4, 5, 6, 0.55) ** 1.3 + 1.2 * fbm1(rng, W4, 300, 3)
+    # --- far ridge (the hills far to the east; Shoushan is behind the viewer) ---
+    pr = 10 + 26 * fbm1(rng, W4, 5, 6, 0.55) ** 1.3 + 1.2 * fbm1(rng, W4, 300, 3)
     pr *= 0.55 + 0.45 * np.exp(-((x1 - 1250) / 1100) ** 2)
-    ridge(pr, 0.62)
-    # --- Shoushan on the left, a low headland on the right -----------------
-    sh = 96 * np.exp(-np.abs((x1 - 330) / 430) ** 2.4) + 46 * np.exp(-((x1 - 880) / 240) ** 2)
-    sh = sh * (0.80 + 0.36 * fbm1(rng, W4, 9, 6, 0.55)) + 1.6 * fbm1(rng, W4, 500, 3) - 3
-    sh += 34 * np.exp(-np.abs((x1 - 2470) / 190) ** 2.2) * (0.8 + 0.3 * fbm1(rng, W4, 14, 5))
-    sh = ridge(sh, 0.30)
-    # hill lights: a road, scattered houses, a mast, a lighthouse
-    for i in range(170):
-        x = rng.uniform(0, 1150)
-        hh = sh[int(x * SS)]
-        if hh < 6:
-            continue
-        h = rng.uniform(1, hh * 0.55) * rng.random() ** 0.8
-        c = AMBER if rng.random() < 0.8 else WARMW
-        if rng.random() < 0.10:
-            dyn.append(dict(x=x, h=h, sig=0.55, col=c, i=rng.uniform(0.4, 0.9), mode=0,
-                            n=int(rng.integers(3, 9)), phi=rng.random(), amp=rng.uniform(0.25, 0.5)))
-        else:
-            lamp(E, x, h, rng.uniform(0.32, 0.5), c, rng.uniform(0.15, 0.8))
-    mx = 352.0
-    mh = sh[int(mx * SS)]
     m = np.zeros((H4, W4), np.uint8)
-    line(m, (mx, mh - 1), (mx, mh + 30), 0.5)
-    line(m, (mx - 1.5, mh - 1), (mx, mh + 14), 0.3)
-    line(m, (mx + 1.5, mh - 1), (mx, mh + 14), 0.3)
-    lx = 2478.0
-    lh = sh[int(lx * SS)]
-    rect(m, lx - 1.6, lx + 1.6, lh - 1, lh + 11)
-    rect(m, lx - 2.4, lx + 2.4, lh + 8.6, lh + 9.4)
-    flush(m, 0.3)
-    lamp(E, mx, mh + 30.5, 0.5, CORAL, 1.5)
-    lamp(E, mx, mh + 16, 0.4, CORAL, 0.7)
-    dyn.append(dict(x=lx, h=lh + 10.2, sig=0.8, col=WARMW, i=2.2, mode=0, n=2, phi=0.3, amp=0.45))
-    for i in range(34):
-        x = rng.uniform(2330, 2560)
-        hh = sh[int(min(x, W - 1) * SS)]
-        if hh > 5:
-            lamp(E, x, rng.uniform(1, hh * 0.5), 0.36, AMBER, rng.uniform(0.15, 0.6))
-
+    pts = np.stack([x1, np.maximum(pr, 0)], 1)
+    a_ = np.array([_pt(x, h) for x, h in pts[::2]] + [_pt(W + 2, -2), _pt(-2, -2)], np.int32)
+    cv2.fillPoly(m, [a_], 255, lineType=cv2.LINE_AA, shift=SH)
+    flush(m, 0.62)
+    slot_hw = T85_SLOT * T85_H * T85_FS
     # --- far city ----------------------------------------------------------
     def env_far(x):
-        return 10 + 34 * np.exp(-((x - 1800) / 520) ** 2) + 12 * np.exp(-((x - 1150) / 300) ** 2)
+        return 10 + 30 * np.exp(-((x - 1760) / 620) ** 2) + 8 * np.exp(-((x - 380) / 380) ** 2)
     m = np.zeros((H4, W4), np.uint8)
-    city(m, E, rng, 640, 2420, env_far, (6, 19), 0.10, 0.55, win=0.8, lit=0.9)
-    occlude_m = m.copy()
-    # windows were drawn before occlusion test of the same layer -> fine (they sit on it)
+    city(m, E, rng, 0, 2560, env_far, (6, 19), 0.10, 0.55, win=0.8, lit=0.9)
     flush(m, 0.62)
     # --- mid city with a few taller towers ----------------------------------
     def env_mid(x):
-        return 14 + 52 * np.exp(-((x - 1860) / 380) ** 2) + 16 * np.exp(-((x - 1300) / 260) ** 2)
+        return 22 + 42 * np.exp(-((x - 1790) / 380) ** 2) + 16 * np.exp(-((x - 250) / 300) ** 2)
     m = np.zeros((H4, W4), np.uint8)
     Ebak = E.copy()
     E[:] = 0
-    city(m, E, rng, 760, 2380, env_mid, (8, 26), 0.16, 0.85, win=1.0)
-    for (tx, tw, th) in ((1596, 22, 128), (1668, 17, 96), (2012, 26, 150), (2096, 19, 104), (1468, 20, 84), (2190, 16, 76)):
+    city(m, E, rng, 0, 2560, env_mid, (8, 26), 0.16, 0.85, win=1.0)
+    for (tx, tw, th) in ((1664, 26, 128), (1724, 20, 96), (2026, 24, 122), (2086, 19, 88), (1560, 22, 100),
+                         (1498, 18, 72), (2172, 22, 84), (2252, 18, 70), (318, 26, 100), (436, 20, 84),
+                         (196, 22, 78), (60, 20, 66), (2404, 22, 76), (1028, 18, 62)):
         city(m, E, rng, tx, tx + tw - 1, lambda x, th=th: th / 0.9, (tw, tw + 0.1), 0.0, 0.9, win=1.0, lit=0.8)
+    # nothing of the near city stands in the slot of 85 Sky Tower: the sky and the far lights show through
+    sr0, sr1 = int((HOR - 0.36 * T85_H) * SS), int((HOR - 0.115 * T85_H) * SS)
+    sc0, sc1 = int((T85_X - slot_hw - 3) * SS), int((T85_X + slot_hw + 3) * SS)
+    m[sr0:sr1, sc0:sc1] = 0
+    E[sr0:sr1, sc0:sc1] = 0
     keep = m <= 96
     np.maximum(E, Ebak * keep[..., None].astype(np.uint16), out=E)
-    del Ebak, keep, occlude_m
+    del Ebak, keep
     flush(m, 0.40)
+    (sj, si), swx, swh = win2(T85_X - slot_hw, T85_X + slot_hw, 0.12 * T85_H, 0.355 * T85_H)
+    C[sj, si] += (0.5 + 0.5 * np.exp(-(swh - 0.12 * T85_H) / 40.0))[..., None] * (TEAL * 0.025 + AMBER * 0.004)[None, None, :]
 
     # --- 85 Sky Tower -------------------------------------------------------
-    parts, steps, gap = tower_parts()
+    polys, leds, tips, P = t85_shapes()
     m = np.zeros((H4, W4), np.uint8)
-    for p in parts:
+    for p in polys:
         poly(m, p)
-    line(m, (TOWER_X, 1.0 * TOWER_H), (TOWER_X, 1.105 * TOWER_H), 0.55)
-    line(m, (TOWER_X, 1.0 * TOWER_H), (TOWER_X, 1.05 * TOWER_H), 0.95)
+    # the hollow slot between the legs (podium roof up to the transfer floors)
+    poly(m, [P(-T85_SLOT, 0.12), P(T85_SLOT, 0.12), P(T85_SLOT, 0.355), P(-T85_SLOT, 0.355)], 0)
+    cx, TH = T85_X, T85_H
+    line(m, (cx, 0.98 * TH), (cx, 1.088 * TH), 0.5)
+    line(m, (cx, 0.98 * TH), (cx, 1.045 * TH), 1.0)
+    for v, hw in ((1.004, 2.2), (1.018, 1.8), (1.032, 1.4)):
+        rect(m, cx - hw, cx + hw, v * TH - 0.45, v * TH + 0.45)
     occlude(m)
-    # facade: vertical ribs, floor bands, soft up-lighting on the crown
-    u = (X - TOWER_X) / TOWER_W
-    v = Hh_ / TOWER_H
-    ribs = 0.5 + 0.5 * np.cos(u * 2 * np.pi * 15.0)
-    bands = 0.5 + 0.5 * np.cos(v * 2 * np.pi * 85.0 / 5.0)
-    crown = np.clip((v - 0.70) / 0.28, 0, 1) ** 1.5
-    shaft = np.clip((v - 0.41) / 0.1, 0, 1)
-    side = 0.75 + 0.25 * np.tanh(u * 9.0)                       # one face catches more city light
-    wash = (0.35 + 0.65 * ribs) * (0.8 + 0.2 * bands) * side
-    extra = (wash * (0.055 + 0.050 * shaft))[..., None] * (TEAL * 1.0 + CYAN * 0.06)[None, None, :] \
-        + (wash * crown * 0.060)[..., None] * (AMBER * 0.9)[None, None, :]
-    # warm base glow from the streets
+    # facade: dark teal glass, bronze mullions, lighter panels on the legs, dark mechanical bands
+    u = (X - cx) / (TH * T85_FS)
+    v = Hh_ / TH
+    au = np.abs(u)
+    mull = 0.5 + 0.5 * np.cos((X - cx) * 2 * np.pi / 3.3)
+    floors = 0.5 + 0.5 * np.cos(v * 2 * np.pi * 85.0 / 2.0)
+    shaft = (au < 0.092) & (v > 0.355)
+    band = (au < 0.062) & (v > 0.43)                           # bronze centre band of the shaft
+    panel = (au > 0.050) & (au < 0.205) & (v > 0.15) & (v < 0.44) & (np.abs(au - 0.128) > 0.009)
+    mech = ((np.abs(v - 0.372) < 0.017) | (np.abs(v - 0.555) < 0.008) | (np.abs(v - 0.705) < 0.008)
+            | (np.abs(v - 0.865) < 0.007)) & (au < 0.092) | ((np.abs(v - 0.30) < 0.007) & (au > 0.04))
+    side = 0.80 + 0.20 * np.tanh(-u * 7.0)                     # the west-facing side catches the harbour light
+    wash = (0.45 + 0.55 * mull) * (0.80 + 0.20 * floors) * side * np.where(mech, 0.25, 1.0)
+    glass = 0.045 + 0.12 * shaft + 0.05 * panel
+    extra = (wash * glass)[..., None] * (TEAL * 1.0 + CYAN * 0.05)[None, None, :] \
+        + (wash * band * 0.012)[..., None] * AMBER[None, None, :]
+    # green wash on the pyramid roof and the top of the shaft
+    pyr = 0.07 * (v > 0.968) * (v < 0.99) * (au < 0.05)
+    topw = np.clip((v - 0.84) / 0.10, 0, 1) ** 2 * (v <= 0.968)
+    # floodlights on the leg roofs wash the foot of the free shaft green
+    upl = np.exp(-np.clip(v - 0.535, 0, 1) / 0.10) * ((v > 0.535) & (au < 0.092))
+    topw = topw + 1.6 * upl
+    extra = extra + (pyr * 0.30 + topw * 0.035 * (0.5 + 0.5 * mull))[..., None] * (CYAN * 0.55 + LEDG * 0.30)[None, None, :]
     extra = extra + (np.exp(-Hh_ / 16.0) * 0.012)[..., None] * AMBER[None, None, :]
-    extra = extra * (np.abs(u) < 0.6)[..., None]
-    flush(m, 0.20, extra.astype(np.float32), ground=0.25)
-    del extra
-    cx = TOWER_X
-    fp = TOWER_H / 85.0
-    # windows: wings (offices), shaft (hotel) -- sparse
-    for sgn in (-1, 1):
-        xi, xo = cx + sgn * gap / 2, cx + sgn * TOWER_W / 2
-        xa, xb = min(xi, xo) + 1.2, max(xi, xo) - 1.2
-        bp = 2.55
-        nb = int((xb - xa) / bp)
-        for f in range(2, 30):
-            for b in range(nb):
-                if rng.random() < 0.045:
-                    wx = xa + b * bp
-                    c = AMBER if rng.random() < 0.7 else WARMW
-                    erect(E, wx, wx + 1.4, f * fp + 0.6, f * fp + 2.2, c, rng.uniform(0.2, 0.9) ** 1.4)
-    hw = 0.288 * TOWER_W
-    nb = int((2 * hw - 2.4) / 2.55)
-    for f in range(40, 65):
-        for b in range(nb):
-            if rng.random() < 0.05:
-                wx = cx - hw + 1.3 + b * 2.55
-                c = AMBER if rng.random() < 0.75 else COOLW
-                erect(E, wx, wx + 1.4, f * fp + 0.6, f * fp + 2.2, c, rng.uniform(0.2, 0.9) ** 1.4)
-    # sky-lobby light bands and crown accents
-    for (hb, hwf, ii) in ((0.413, 0.375, 0.10), (0.437, 0.325, 0.08), (0.777, 0.24, 0.13), (0.822, 0.20, 0.15),
-                          (0.864, 0.155, 0.17), (0.902, 0.11, 0.19), (0.937, 0.07, 0.22)):
-        erect(E, cx - hwf * TOWER_W, cx + hwf * TOWER_W, hb * TOWER_H, hb * TOWER_H + 0.55, AMBER, ii)
-    erect(E, cx - gap / 2 + 1.0, cx + gap / 2 - 1.0, 0.318 * TOWER_H, 0.318 * TOWER_H + 0.5, COOLW, 0.25)
-    dyn.append(dict(x=cx, h=1.108 * TOWER_H, sig=0.8, col=CORAL * np.array([1.0, 0.75, 0.75]), i=3.0,
-                    mode=1, n=4, phi=0.37, amp=0.0))
-    lamp(E, cx, 1.05 * TOWER_H, 0.4, CORAL, 0.9)
-    for sgn in (-1, 1):
-        lamp(E, cx + sgn * (TOWER_W / 2 - 1), 0.368 * TOWER_H, 0.4, CORAL, 0.8)
+    # the free shaft is floodlit green-cyan from the leg roofs, brightest on one half of the face
+    flood = ((u > 0.006) & (au < 0.092) & (v > 0.555) & (v < 0.945)) * (0.38 + 0.62 * np.exp(-np.clip(v - 0.555, 0, 1) / 0.20))
+    extra = extra + (flood * (0.62 + 0.38 * mull) * (0.85 + 0.15 * floors) * np.where(mech, 0.45, 1.0))[..., None] \
+        * (CYAN * 0.105 + LEDG * 0.012)[None, None, :]
+    pod = ((v < 0.12) & (au < 0.275)).astype(np.float32)             # pale beige podium, dimly lit by the street
+    extra = extra * (1 - 0.6 * pod)[..., None] + (pod * 0.020 * (0.6 + 0.4 * mull))[..., None] * (AMBER * 0.6 + WHITE * 0.4)[None, None, :]
+    extra = extra * (au < 0.3)[..., None]
+    flush(m, 0.07, extra.astype(np.float32), ground=0.15)
+    del extra, wash, glass, mull, floors, u, v, au, pod
+    for b in range(-20, 21):                                   # a few warm podium windows
+        for f in range(1, 5):
+            if abs(b) > 2 and rng.random() < 0.13:
+                wx = cx + b * 0.0125 * TH * T85_FS
+                erect(E, wx - 0.9, wx + 0.9, f * 0.024 * TH, f * 0.024 * TH + 1.6, AMBER, rng.uniform(0.15, 0.6))
+    # a mostly dark building: a few short rows of lit windows, on the floor grid
+    fp = TH / 85.0
+    for s in (-1, 1):
+        for f in range(12, 44):
+            if rng.random() < 0.20:
+                n = int(rng.integers(2, 6))
+                b0 = int(rng.integers(0, 13 - n))
+                c = COOLW if rng.random() < 0.55 else AMBER
+                bi = rng.uniform(0.3, 0.8)
+                for b in range(b0, b0 + n):
+                    wx = cx + s * (0.054 + 0.0125 * b) * TH * T85_FS
+                    erect(E, wx - 0.8, wx + 0.8, f * fp + 0.5, f * fp + 2.1, c, bi * rng.uniform(0.6, 1.0))
+    for f in range(46, 79):
+        if rng.random() < 0.15:
+            n = int(rng.integers(2, 6))
+            b0 = int(rng.integers(-5, 6 - n))
+            c = COOLW if rng.random() < 0.6 else AMBER
+            bi = rng.uniform(0.3, 0.8)
+            for b in range(b0, b0 + n):
+                wx = cx + b * 0.0155 * TH * T85_FS
+                erect(E, wx - 0.8, wx + 0.8, f * fp + 0.5, f * fp + 2.1, c, bi * rng.uniform(0.6, 1.0))
+    # LED lines on the curled eaves, the lit spire, red aircraft lights
+    for pl in leds:
+        epolyline(E, [(x, h + 0.4) for x, h in pl], 0.32, LEDG * 0.5 + WHITE * 0.5, 1.0)
+    eline(E, (cx, 0.99 * TH), (cx, 1.085 * TH), 0.36, COOLW, 0.9)
+    for (x, h) in tips:
+        lamp(E, x, h + 0.9, 0.42, CORAL, 1.1)
+    dyn.append(dict(x=cx, h=1.092 * TH, sig=0.8, col=REDB, i=3.0, mode=1, n=4, phi=0.37, amp=0.0))
 
-    # --- small far cranes on the right ---------------------------------------
+    # --- Kaohsiung Music Center --------------------------------------------
+    # hall: a shallow hexagon-tiled lens roof on a ring of V struts with lit glass behind,
+    # joined to the left flank of the high tower
+    m = np.zeros((H4, W4), np.uint8)
+    xx = np.linspace(-HALL_HW, HALL_HW, 60)
+
+    def hroof(d):
+        return HALL_WALL + 2.5 + (HALL_H - HALL_WALL - 2.5) * np.clip(1 - (d / HALL_HW) ** 2, 0, 1) ** 0.75
+    poly(m, [(HALL_X - HALL_HW + 9, 0), (HALL_X - HALL_HW - 3, HALL_WALL)] + [(HALL_X + d, hroof(d)) for d in xx]
+         + [(HALL_X + HALL_HW + 3, HALL_WALL), (HALL_X + HALL_HW - 9, 0)])
+    occlude(m)
+    sl, wx_, wh_ = win2(HALL_X - HALL_HW - 5, HALL_X + HALL_HW + 5, 0, HALL_H + 2)
+    capw = np.zeros((H2, W2), np.float32)
+    capw[sl] = (wh_ > HALL_WALL) * (0.55 + 0.45 * np.clip((wh_ - HALL_WALL) / (HALL_H - HALL_WALL), 0, 1))
+    m2 = flush(m, 0.14, capw[..., None] * (WHITE * 0.085 + VIOLET * 0.014)[None, None, :])
+    del capw
+    edge, hsh, _, _ = hexgrid(wx_ - HALL_X, (wh_ - HALL_WALL) * 2.6, 27.0)
+    ln = np.clip(1.0 - (np.abs(edge) - 0.5) / 0.9, 0, 1) * (wh_ > HALL_WALL + 3.5)
+    wallm = (wh_ < HALL_WALL) & (wh_ > QUAY)
+    tz = (wh_ - QUAY) / (HALL_WALL - QUAY)                                   # 0 at the quay, 1 under the roof
+    zig = np.abs(((wx_ - HALL_X) / 8.0) % 2.0 - 1.0)                        # V struts of the wall
+    vs = np.clip(1.0 - np.abs(tz - zig) * (HALL_WALL - QUAY) / 1.3, 0, 1) * wallm
+    rimh = np.clip(1.0 - np.abs(wh_ - (HALL_WALL + 1.2)) / 1.1, 0, 1)
+    glassg = wallm * (0.085 + 0.05 * (1 - tz))
+    Ex[sl] += m2[sl][..., None] * (ln[..., None] * AMBER * 0.17 + vs[..., None] * (WHITE * 0.22 + MCP * 0.10)
+                                   + rimh[..., None] * WHITE * 0.20
+                                   + glassg[..., None] * (WARMW * 0.85 + MCP * 0.15) * (1 - 0.7 * vs[..., None]))
+    # towers: stacks of faceted hexagonal-prism blocks, a white triangulated lattice washed from
+    # inside (magenta at the top, violet, teal at the foot)
+    m = np.zeros((H4, W4), np.uint8)
+    for ox, pts_, _ in MC_TOWERS:
+        poly(m, [(ox + dx0 * MC_SX, h0) for dx0, h0 in pts_])
+    occlude(m)
+    m2 = flush(m, 0.10, (MCV * 0.010)[None, None, :])
+    MCT = desat(CYAN, 0.25, 0.50)
+    for ti, (ox, pts_, bands) in enumerate(MC_TOWERS):
+        th_ = max(h0 for _, h0 in pts_)
+        sl, wx_, wh_ = win2(ox - (50 if ti == 0 else 34), ox + (48 if ti == 0 else 50), 0, th_ + 2)   # the two windows must not overlap
+        lx, ly = wx_ - ox, wh_ + 0.0 * wx_
+        g = np.clip(ly / MC_HH, 0, 1)
+        a1 = np.clip(g / 0.42, 0, 1)[..., None]
+        a2 = np.clip((g - 0.42) / 0.50, 0, 1)[..., None]
+        col = (MCT[None, None, :] * (1 - a1) + MCV[None, None, :] * a1) * (1 - a2) + MCP[None, None, :] * a2
+        tri = np.zeros_like(ly)
+        side = np.ones_like(ly)
+        blk = np.ones_like(ly)
+        seam = np.zeros_like(ly)
+        for bi, (h0, h1, cxb) in enumerate(bands):
+            inb = (ly >= h0) & (ly < h1)
+            cxs = cxb * MC_SX
+            t_ = trigrid(lx - cxs, ly - h0, 7.6, 0.85)                       # the lattice starts again on every block
+            tri = np.where(inb, t_, tri)
+            side = np.where(inb, np.where(lx > cxs, 0.40, 1.0), side)        # the face turned away from the light
+            blk = np.where(inb, (1.0, 0.72, 0.92, 0.8)[(bi + ti) % 4], blk)
+            seam = np.maximum(seam, inb * np.clip(1.0 - np.abs(lx - cxs) / 0.8, 0, 1))        # prism corner
+            seam = np.maximum(seam, np.clip(1.0 - np.abs(ly - h1 + 0.8) / 0.9, 0, 1) * (ly < h1))   # block top
+            seam = np.maximum(seam, np.clip(1.0 - np.abs(ly - h0 - 0.8) / 0.9, 0, 1) * (ly >= h0) * (h0 > 0))
+        upl = 0.80 + 0.35 * np.exp(-ly / 40.0)                             # uplights at the foot
+        wash = (0.092 * blk * side * upl)[..., None] * col
+        lat = ((tri * 0.15 + seam * 0.30) * (0.55 + 0.45 * side))[..., None] * (col * 0.50 + WHITE[None, None, :] * 0.50)
+        em = (wash + lat).astype(np.float32)
+        for (tw_, dx0, hc, size, kind) in MC_WIN:
+            if tw_ != ti:
+                continue
+            qx, qy = lx - dx0, ly - hc
+            d = np.maximum(np.abs(qy), np.maximum(np.abs(0.866025 * qx + 0.5 * qy), np.abs(0.866025 * qx - 0.5 * qy)))
+            e_ = size * 0.866025 - d
+            r_ = np.clip(1.0 - (e_ - 0.7) / 0.7, 0, 1)
+            cw = NEUW if kind == 1 else AMBER
+            val = (r_ * (0.55 if kind == 1 else 0.75) + 0.05)[..., None] * cw[None, None, :]
+            em = np.where((e_ > 0)[..., None], val.astype(np.float32), em)
+        Ex[sl] += m2[sl][..., None] * em
+    for ox, pts_, _ in MC_TOWERS:                                       # the lit outer edges of the blocks
+        epolyline(E, [(ox + dx0 * MC_SX, h0) for dx0, h0 in pts_], 0.28, WHITE * 0.6 + MCP * 0.4, 0.26)
+    # slow breathing of the LED wash
+    dyn.append(dict(x=MC_HX, h=0.62 * MC_HH, sig=14.0, col=MCP, i=0.009, mode=0, n=1, phi=0.10, amp=0.55))
+    dyn.append(dict(x=MC_LX, h=0.50 * MC_LH, sig=11.0, col=MCV, i=0.009, mode=0, n=2, phi=0.55, amp=0.50))
+
+    # --- far cranes of the container terminals to the south (right) ----------
     m = np.zeros((H4, W4), np.uint8)
     Etmp = np.zeros_like(E)
-    for (x0, s, up) in ((2262, 58, True), (2318, 60, False), (2372, 57, True)):
-        crane(m, Etmp, dyn, rng, x0, s, -1, up, haze_dim=0.55)
+    for (x0, s, up) in ((2196, 60, True), (2262, 66, True), (2330, 62, False), (2392, 68, True)):
+        crane(m, Etmp, dyn, rng, x0, s, -1, up, haze_dim=0.5)
     occlude(m)
     np.maximum(E, Etmp, out=E)
-    flush(m, 0.42)
+    flush(m, 0.46)
 
-    # --- quay: sheds, container stacks, lamp masts ---------------------------
+    # --- Dagang Bridge -----------------------------------------------------
+    # side view (refs dagang-bridge/playturn8, bobby1, forgemind_night1): low flat deck, a straight
+    # lattice mast on the pivot pier, and the canopy: two white ribbons that rise steeply on the
+    # short arm, peak just past the mast and run down the long arm in an S, crossing near its end.
+    xm, dk = BR_X, BR_DECK
+    BL = BR_XB - BR_XA
+    mh = BR_TOP - dk
+    xpk, xs_, xe_, CANH = xm + 0.06 * BL, xm - 0.21 * BL, xm + 0.53 * BL, 0.26 * mh
+
+    def wing(x, x0, xp, x1, pl, pr):
+        x = np.asarray(x, np.float32)
+        s_ = np.clip((x - x0) / (xp - x0), 0, 1)
+        r_ = np.clip((x - xp) / (x1 - xp), 0, 1)
+        left = (s_ * s_ * (3 - 2 * s_)) ** pl
+        right = (0.5 + 0.5 * np.cos(np.pi * r_)) ** pr
+        return np.where(x < xp, left, right)
+
+    def fA(x):                       # near ribbon: full height, S-curve with its inflection half way down the tail
+        return wing(x, xs_, xpk, xe_, 0.80, 1.0)
+
+    def fB(x):                       # far ribbon: lower at the hump, higher along the tail -> they cross
+        return 0.74 * wing(x, xs_ + 0.06 * BL, xpk - 0.05 * BL, xe_ - 0.02 * BL, 1.0, 0.52)
+
+    def topA(x):
+        return dk + 1.5 + CANH * fA(x)
+
+    def lowA(x):
+        return topA(x) - (1.1 + 0.26 * CANH * fA(x) ** 1.6)
+
+    def topB(x):
+        return dk + 1.5 + CANH * fB(x)
+
+    def lowB(x):
+        return topB(x) - (0.9 + 0.10 * CANH * (fB(x) / 0.74) ** 1.6)
+    # deck girder: thin, deepest at the pivot, a hair of camber
+    m_deck = np.zeros((H4, W4), np.uint8)
+    xd = np.linspace(BR_XA, BR_XB, 80)
+    sd = np.where(xd < xm, (xd - xm) / (xm - BR_XA), (xd - xm) / (BR_XB - xm))
+    dtop = dk + 2.0 * (1 - sd ** 2) - 2.0          # slight camber, highest at the pivot
+    dbot = dtop - (2.6 + 3.6 * (1 - np.abs(sd)) ** 1.5)
+    poly(m_deck, list(zip(xd, dtop)) + list(zip(xd[::-1], dbot[::-1])))
+    for xr in np.arange(BR_XA + 3, BR_XB - 2, 6.0):                    # railing posts
+        hr_ = float(np.interp(xr, xd, dtop))
+        line(m_deck, (xr, hr_ - 0.5), (xr, hr_ + 3.4), 0.25)
+    # pivot pier: a short dark drum with a fender ring at the water
+    m_pier = np.zeros((H4, W4), np.uint8)
+    rect(m_pier, xm - 14, xm + 14, 0, dk - 5)
+    cv2.ellipse(m_pier, _pt(xm, 2.2), (int(21 * SS * 16), int(2.6 * SS * 16)), 0, 0, 360, 255, -1, cv2.LINE_AA, shift=SH)
+    rect(m_pier, xm - 7, xm + 7, dk - 6, dk - 2)
+    # canopy ribbons
+    xc_ = np.linspace(xs_, xe_, 200)
+    m_canB = np.zeros((H4, W4), np.uint8)
+    poly(m_canB, list(zip(xc_, topB(xc_))) + list(zip(xc_[::-1], lowB(xc_[::-1]))))
+    m_canA = np.zeros((H4, W4), np.uint8)
+    poly(m_canA, list(zip(xc_, topA(xc_))) + list(zip(xc_[::-1], lowA(xc_[::-1]))))
+    # the open two-level viewing platform under the hump: two thin round slabs on posts
+    KB = BL / 420.0
+    PLX, PLA = xm - 3.0, 41.0 * KB
+    plat = ((dk + 19.5 * KB, PLA, 3.4), (dk + 4.0, PLA + 8.0, 3.0))
+    m_plat = np.zeros((H4, W4), np.uint8)
+    for (ph_, pa_, pb_) in plat:
+        cv2.ellipse(m_plat, _pt(PLX, ph_), (int(pa_ * SS * 16), int(pb_ * SS * 16)), 0, 0, 360, 255, -1, cv2.LINE_AA, shift=SH)
+    for xr in (-26, -13, 13, 26):
+        line(m_plat, (PLX + xr, dk), (PLX + xr, dk + 19.5 * KB), 0.4)
+    for xr in np.arange(-30, 31, 6.0):                                     # railing of the upper level
+        line(m_plat, (PLX + xr, dk + 19.5 * KB), (PLX + xr, dk + 19.5 * KB + 4.0), 0.25)
+    # mast: lattice column of four tubes, tapering into a needle
+    m_mast = np.zeros((H4, W4), np.uint8)
+    h_t = dk + 0.80 * mh
+    for off in (-4.8, -1.6, 1.6, 4.8):
+        line(m_mast, (xm + off, dk), (xm + off * 0.8, h_t), 0.6)
+        line(m_mast, (xm + off * 0.8, h_t), (xm, BR_TOP - 5), 0.55)
+    line(m_mast, (xm, h_t), (xm, BR_TOP), 0.6)
+    hb = dk + 0.27 * mh
+    while hb < h_t - 5:
+        wb = 4.8 * (1 - 0.2 * (hb - dk) / (h_t - dk))
+        line(m_mast, (xm - wb, hb), (xm + wb, hb + 9), 0.28)
+        line(m_mast, (xm + wb, hb), (xm - wb, hb + 9), 0.28)
+        line(m_mast, (xm - wb, hb), (xm + wb, hb), 0.28)
+        hb += 9.0
+    m_all = np.maximum(np.maximum(m_deck, m_pier), np.maximum(np.maximum(m_canA, m_canB), np.maximum(m_plat, m_mast)))
+    occlude(m_all)
+    del m_all
+    vg = np.clip(1.0 - np.abs(Hh_ - (dk + 0.52 * mh)) / (0.60 * mh), 0.25, 1.0)
+    flush(m_mast, 0.0, (vg[..., None] * WHITE[None, None, :] * 0.55).astype(np.float32), ground=0.0)
+    flush(m_pier, 0.0, (WHITE * 0.035)[None, None, :], ground=0.25)
+    flush(m_plat, 0.0, (WHITE * 0.20)[None, None, :], ground=0.0)
+    flush(m_deck, 0.0, (WHITE * 0.20)[None, None, :], ground=0.0)
+    cb = fA(X)
+    flush(m_canB, 0.0, ((0.26 + 0.20 * fB(X) / 0.74)[..., None] * WHITE[None, None, :]).astype(np.float32), ground=0.0)
+    shade = (0.50 + 0.50 * cb) * (0.74 + 0.26 * np.clip((topA(X) - Hh_) / np.maximum(topA(X) - lowA(X), 1.0), 0, 1))
+    flush(m_canA, 0.0, (shade[..., None] * WHITE[None, None, :] * 0.80).astype(np.float32), ground=0.0)
+    E[m_canA > 96] = 0
+    del m_deck, m_pier, m_canA, m_canB, m_plat, m_mast, shade, cb, vg
+    # cool white LED strips: deck edge and railing, rims of both platform levels, edges of the ribbons
+    for k in range(len(xd) - 1):                  # dimmer towards both tips
+        fade = 0.35 + 0.65 * (1.0 - abs(float(sd[k]))) ** 0.8
+        eline(E, (xd[k], dtop[k] + 0.3), (xd[k + 1], dtop[k + 1] + 0.3), 0.34, NEUW, 1.15 * fade)
+        eline(E, (xd[k], dtop[k] + 3.6), (xd[k + 1], dtop[k + 1] + 3.6), 0.25, NEUW, 0.28 * fade)
+    for (ph_, pa_, pb_), pi_ in zip(plat, (0.85, 0.55)):
+        cv2.ellipse(E, _pt(PLX, ph_), (int(pa_ * SS * 16), int(pb_ * SS * 16)), 0, 0, 180, ecol(NEUW, pi_),
+                    max(1, int(round(0.32 * SS))), cv2.LINE_AA, shift=SH)      # the near rim
+        cv2.ellipse(E, _pt(PLX, ph_), (int(pa_ * SS * 16), int(pb_ * SS * 16)), 0, 180, 360, ecol(NEUW, pi_ * 0.35),
+                    max(1, int(round(0.25 * SS))), cv2.LINE_AA, shift=SH)
+    epolyline(E, list(zip(xc_, topA(xc_) + 0.1)), 0.30, NEUW, 0.55)
+    epolyline(E, [(x, h) for x, h in zip(xc_, topB(xc_) + 0.1) if x > xpk + 0.30 * (xe_ - xpk)], 0.26, NEUW, 0.34)
+    epolyline(E, [(x, h) for x, h in zip(xc_, lowA(xc_) - 0.2) if xs_ + 30 < x < xpk + 50], 0.28, NEUW, 0.40)
+    # stays: four long ones to the long (right) arm, three steeper backstays to the short arm
+    LR, LL_ = BR_XB - xm, xm - BR_XA
+    for k, (fa, land) in enumerate(((0.50, 0.35 * LR), (0.62, 0.55 * LR), (0.74, 0.75 * LR), (0.86, 0.95 * LR),
+                                    (0.54, -0.42 * LL_), (0.70, -0.68 * LL_), (0.85, -0.93 * LL_))):
+        a0 = (xm, dk + fa * mh)
+        a1 = (xm + land, float(np.interp(xm + land, xd, dtop)) + 3.4)
+        mid = (a0[0] + (a1[0] - a0[0]) * 0.45, a0[1] + (a1[1] - a0[1]) * 0.45)
+        eline(E, a0, mid, 0.25, WHITE, 0.62)
+        eline(E, mid, a1, 0.25, WHITE, 0.36)
+    # floodlights part way up the mast, red light at the tip
+    hfl = dk + 0.50 * mh
+    lamp(E, xm, hfl, 1.05, COOLW, 4.6)
+    lamp(E, xm, hfl + 7.0, 0.5, COOLW, 2.0)
+    dyn.append(dict(x=xm, h=hfl, sig=1.3, col=COOLW, i=1.1, mode=0, n=5, phi=0.2, amp=0.22))
+    dyn.append(dict(x=xm, h=BR_TOP + 1.0, sig=0.75, col=REDB, i=2.6, mode=1, n=6, phi=0.71, amp=0.0))
+    lamp(E, xm, BR_TOP + 1.0, 0.36, CORAL, 0.5)
+
+    # --- waterfront: Pier-2 warehouses (left), the Zhenai pier quay, sheds and far cranes (right) ----
     m = np.zeros((H4, W4), np.uint8)
     Etmp[:] = 0
-    rect(m, -2, W + 2, -2, 2.2)
-    x = 0.0
+    MCA, MCB = HALL_X - HALL_HW - 8, MC_LX + 52 * MC_SX + 8          # the Music Center's stretch of quay
+    SH0 = 2050.0
+
+    def bank_h(x):
+        if x < BR_XA:
+            return 27 + 46 * ((BR_XA - x) / BR_XA) ** 1.5
+        if x < SH0:
+            return 30.0
+        return 27 + 54 * ((x - SH0) / (W - SH0)) ** 1.5
+
+    def shed(x, w, h, kind):
+        eh = h * (0.74 if kind == 0 else 1.0)
+        if kind == 0:      # long warehouse, hipped / gabled roof
+            poly(m, [(x, 0), (x + w, 0), (x + w, eh), (x + w - h * 0.5, h), (x + h * 0.5, h), (x, eh)])
+            nd = max(1, int(w / rng.uniform(22, 34)))
+            for i in range(nd):
+                dxx = x + (i + 0.5) * w / nd
+                if rng.random() < 0.7:
+                    erect(Etmp, dxx - 2.2, dxx + 2.2, QUAY + 0.8, QUAY + (eh - QUAY) * 0.5, AMBER, rng.uniform(0.15, 0.6))
+                if rng.random() < 0.75:
+                    lamp(Etmp, dxx + w / nd * 0.5, eh * 0.84, 0.45, AMBER, rng.uniform(0.8, 2.2))
+            if rng.random() < 0.5:   # string lights along the eave
+                for sx_ in np.arange(x + 3, x + w - 3, 3.6):
+                    lamp(Etmp, sx_, eh * 0.70 + 1.2 * np.sin(sx_ * 0.35), 0.30, WARMW, rng.uniform(0.25, 0.6))
+        else:              # two / three storey concrete block with lit windows
+            rect(m, x, x + w, 0, eh)
+            nf = max(2, int((eh - QUAY) / 13))
+            fpp = (eh - QUAY - 4) / nf
+            c = AMBER if rng.random() < 0.7 else COOLW
+            for f in range(nf):
+                for bxx in np.arange(x + 3, x + w - 5, 7.0):
+                    if rng.random() < 0.45:
+                        erect(Etmp, bxx, bxx + 3.6, QUAY + 3 + f * fpp + fpp * 0.25, QUAY + 3 + f * fpp + fpp * 0.70, c,
+                              rng.uniform(0.15, 0.8))
+
+    def trees(xa, xb, hmax):
+        x = xa
+        while x < xb:
+            r = rng.uniform(5, 9)
+            h = rng.uniform(0.6, 1.0) * hmax
+            line(m, (x, 0), (x, h - r * 0.5), 0.7)
+            for i in range(5):
+                disc(m, x + rng.uniform(-r, r) * 0.8, h - r * 0.4 + rng.uniform(-r, r) * 0.45, r * rng.uniform(0.55, 0.9))
+            x += r * rng.uniform(1.1, 2.0)
+
+    x = -20.0
+    while x < BR_XA - 30:
+        h = bank_h(x) * rng.uniform(0.85, 1.08)
+        w = rng.uniform(80, 170) * (0.55 + 0.6 * (BR_XA - x) / BR_XA)
+        w = min(w, BR_XA - 6 - x)
+        shed(x, w, h, 0 if rng.random() < 0.78 else 1)
+        if 300 < x < 430:                  # the big red art panel on one warehouse
+            erect(Etmp, x + w * 0.2, x + w * 0.55, QUAY + 2, h * 0.66, AMBER * 0.7 + CORAL * 0.3, 0.035)
+        x += w + rng.uniform(2, 14)
+    # low park trees on the quay between the bridge and the hall, and along the bay front
+    trees(BR_XB + 26, MCA - 4, 25)
+    trees(MCB + 6, MCB + 70, 24)
+    trees(1790, 1872, 23)
+    trees(1930, 2040, 24)
+    # yachts moored in the bay: thin masts with a masthead light
+    x = MCB + 96.0
+    while x < 1770:
+        hm = rng.uniform(22, 38)
+        line(m, (x, 0), (x, hm), 0.3)
+        rect(m, x - rng.uniform(5, 9), x + rng.uniform(4, 8), 0, QUAY + 3.2)
+        lamp(Etmp, x, hm + 0.4, 0.32, COOLW, rng.uniform(0.25, 0.7))
+        x += rng.uniform(12, 34)
+    x = SH0
     while x < W:
-        r = rng.random()
-        if r < 0.30:                       # shed
-            w = rng.uniform(28, 70)
-            h = rng.uniform(5, 10)
-            poly(m, [(x, 0), (x + w, 0), (x + w, h), (x + w / 2, h + rng.uniform(0.5, 2.5)), (x, h)])
-            if rng.random() < 0.6:
-                erect(Etmp, x + 2, x + w - 2, h * 0.45, h * 0.45 + 0.5, AMBER, rng.uniform(0.08, 0.3))
-            x += w + rng.uniform(2, 30)
-        elif r < 0.70 and (x < 1150 or x > 2150):   # container stacks
-            n = int(rng.integers(3, 12))
-            for i in range(n):
-                tiers = int(rng.integers(1, 6))
-                rect(m, x, x + 7.6, 0, 2.2 + tiers * 2.35)
-                x += 8.0
-            x += rng.uniform(3, 20)
-        else:
-            x += rng.uniform(10, 50)
-    # lamp masts
+        h = bank_h(x) * rng.uniform(0.9, 1.06)
+        w = rng.uniform(110, 210) * (0.6 + 0.6 * (x - SH0) / (W - SH0))
+        shed(x, w, h, 0 if x < 2260 else 1)
+        x += w + rng.uniform(3, 16)
+    # lamp masts along the quays
     x = rng.uniform(5, 30)
     while x < W:
-        port = x < 1180 or x > 2160
-        hm = rng.uniform(22, 31) if port else rng.uniform(6, 11)
-        line(m, (x, 0), (x, hm), 0.42 if port else 0.3)
-        if port:
-            rect(m, x - 2.0, x + 2.0, hm - 0.4, hm + 0.5)
-            for dx in (-1.4, 0.0, 1.4):
-                lamp(Etmp, x + dx, hm - 0.9, 0.5, AMBER, rng.uniform(1.6, 3.6))
+        if BR_XA - 10 < x < BR_XB + 10 or MCA < x < MCB or abs(x - T85_X) < 16:
+            x += 40
+            continue
+        hm = max(bank_h(x) * rng.uniform(0.50, 0.78), QUAY + 7)
+        line(m, (x, 0), (x, hm), 0.34)
+        if rng.random() < 0.14:
+            dyn.append(dict(x=x, h=hm + 0.4, sig=0.5, col=AMBER, i=rng.uniform(0.8, 1.6), mode=0,
+                            n=int(rng.integers(3, 9)), phi=rng.random(), amp=rng.uniform(0.2, 0.4)))
         else:
-            if rng.random() < 0.12:
-                dyn.append(dict(x=x, h=hm + 0.4, sig=0.5, col=AMBER, i=rng.uniform(0.8, 1.6), mode=0,
-                                n=int(rng.integers(3, 9)), phi=rng.random(), amp=rng.uniform(0.2, 0.4)))
-            else:
-                lamp(Etmp, x, hm + 0.4, 0.45, AMBER if rng.random() < 0.85 else COOLW, rng.uniform(0.5, 1.8))
-        x += rng.uniform(34, 62) if port else rng.uniform(13, 34)
-    # quay-edge lights very close to the water
-    x = 3.0
-    while x < W:
-        if rng.random() < 0.8:
-            c = AMBER if rng.random() < 0.9 else (CYAN if rng.random() < 0.5 else CORAL)
-            lamp(Etmp, x, 2.9, 0.36, c, rng.uniform(0.2, 1.0))
-        x += rng.uniform(7, 26)
-    # --- the big cranes on the left -----------------------------------------
-    for k, (x0, s, up) in enumerate(((208, 150, True), (356, 158, False), (512, 154, True), (690, 166, False), (905, 142, True))):
-        crane(m, Etmp, dyn, rng, x0, s, 1, up, beacon=(k == 3))
-    # a moored feeder ship under the cranes
-    sx0, sx1 = 395.0, 835.0
-    poly(m, [(sx0, 0), (sx1 + 6, 0), (sx1 + 20, 13.5), (sx1 - 2, 13.5), (sx1 - 2, 12), (sx0 + 4, 12), (sx0 - 3, 13)])
-    xx = sx0 + 62
-    while xx < sx1 - 30:
-        tiers = int(rng.integers(1, 6))
-        if not (xx > 610 and xx < 640):
-            rect(m, xx, xx + 9.4, 12, 12.4 + tiers * 3.6)
-        xx += 9.9
-    rect(m, sx0 + 12, sx0 + 46, 12, 39)
-    rect(m, sx0 + 8, sx0 + 50, 39, 42)
-    rect(m, sx0 + 20, sx0 + 30, 42, 50)
-    line(m, (sx0 + 34, 42), (sx0 + 34, 60), 0.45)
-    line(m, (sx1 + 8, 13), (sx1 + 8, 24), 0.4)
-    for f in range(5):
-        for b in range(10):
-            if rng.random() < 0.22:
-                erect(Etmp, sx0 + 14 + b * 3.1, sx0 + 15.3 + b * 3.1, 15.5 + f * 4.6, 16.6 + f * 4.6, WARMW, rng.uniform(0.1, 0.5))
-    lamp(Etmp, sx0 + 34, 60.5, 0.5, WARMW, 2.2)
-    lamp(Etmp, sx1 + 8, 24.4, 0.42, COOLW, 1.3)
-    lamp(Etmp, sx0 + 29, 44.5, 0.4, np.array([0.2, 1.0, 0.45], np.float32), 0.7)
-    for i in range(9):
-        lamp(Etmp, sx0 + 70 + i * 40 + rng.uniform(-6, 6), 13.2, 0.36, AMBER, rng.uniform(0.3, 0.9))
+            lamp(Etmp, x, hm + 0.4, 0.5, AMBER if rng.random() < 0.85 else COOLW, rng.uniform(0.7, 2.4))
+        x += rng.uniform(26, 64)
+    # far shore of the bay, seen under the bridge
+    x = BR_XA + 16
+    while x < BR_XB - 16:
+        if abs(x - BR_X) > 26 and rng.random() < 0.7:
+            lamp(Etmp, x, 1.8, 0.32, AMBER if rng.random() < 0.8 else COOLW, rng.uniform(0.15, 0.6))
+        x += rng.uniform(6, 20)
     occlude(m)
     np.maximum(E, Etmp, out=E)
     del Etmp
-    hullx = np.exp(-Hh_ / 14.0) * ((X > sx0 - 3) & (X < sx1 + 20)) * 0.016
-    flush(m, 0.10, (hullx[..., None] * AMBER[None, None, :]).astype(np.float32), ground=0.5)
+    flush(m, 0.08, ground=0.5)
+    # the quay walls: both ends of the bridge rest on them
+    m = np.zeros((H4, W4), np.uint8)
+    rect(m, -2, BR_XA + 12, -2, QUAY)
+    rect(m, BR_XB - 12, W + 2, -2, QUAY)
+    occlude(m)
+    flush(m, 0.05, (WHITE * 0.016 + AMBER * 0.004)[None, None, :], ground=0.3)
+    x = 3.0
+    while x < W:                                   # lights along the quay edge
+        if not (BR_XA + 10 < x < BR_XB - 10):
+            near = min(abs(x - BR_XA), abs(x - BR_XB)) < 90 or MCA < x < MCB
+            if near:
+                lamp(E, x, QUAY + 0.6, 0.34, NEUW, rng.uniform(0.5, 0.9))
+            elif rng.random() < 0.8:
+                c = AMBER if rng.random() < 0.9 else (CYAN if rng.random() < 0.5 else CORAL)
+                lamp(E, x, QUAY + 0.6, 0.36, c, rng.uniform(0.2, 1.0))
+        x += rng.uniform(7, 12) if (min(abs(x - BR_XA), abs(x - BR_XB)) < 90 or MCA < x < MCB) else rng.uniform(7, 26)
 
     # --- a few faint stars, well below the bar --------------------------------
     for i in range(46):
@@ -558,15 +922,23 @@ def build_scene():
         b = rng.uniform(0.03, 0.22) ** 1.2
         if cl[min(H2 - 1, int(h * 2)), min(W2 - 1, int(x * 2))] > 0.05:
             continue
+        if abs(x - T85_X) < 90 and h < 380:
+            continue
         if rng.random() < 0.2:
             dyn.append(dict(x=x, h=h, sig=0.5, col=COOLW, i=b * 1.3, mode=0, n=int(rng.integers(5, 12)),
                             phi=rng.random(), amp=0.45))
         else:
             lamp(E, x, h, 0.36, COOLW, b)
 
+    # every animated light must make a whole number of cycles per loop
+    for d in dyn:
+        assert float(d['n']) == int(d['n']) and d['n'] >= 1, d
+
     # --- emission -> 2x, bloom ------------------------------------------------
     e2 = cv2.resize(E, (W2, H2), interpolation=cv2.INTER_AREA)[::-1].astype(np.float32) * (EG / 65535.0)
     del E
+    e2 += Ex
+    del Ex
     bloom = e2 * 1.0
     bloom += cv2.GaussianBlur(e2, (0, 0), 1.6) * 0.55
     bloom += cv2.GaussianBlur(e2, (0, 0), 5.0) * 0.30
@@ -1048,6 +1420,10 @@ def save_png(path, rgb8):
     cv2.imwrite(path, cv2.cvtColor(rgb8, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 6])
 
 
+LM_CROPS = dict(sky85=(1710, 150, 380, 640), music=(1060, 320, 480, 480), bridge=(520, 290, 500, 460),
+                all3=(470, 140, 1640, 720))
+
+
 def main():
     mode = sys.argv[1]
     if mode == 'still':
@@ -1058,6 +1434,22 @@ def main():
         print('frame %.2fs' % (time.time() - t), file=sys.stderr)
         save_png(sys.argv[2], to_png8(f))
         R.close()
+    elif mode == 'bake':
+        Bk, _ = build_scene()
+        c = 1.0 - np.exp(-Bk[::-1])
+        c = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+        x0, x1_ = (int(sys.argv[3]) * 2, int(sys.argv[4]) * 2) if len(sys.argv) > 4 else (0, W2)
+        save_png(sys.argv[2], np.clip(np.rint(c[:, x0:x1_] * 255), 0, 255).astype(np.uint8))
+    elif mode == 'landmarks':
+        out = sys.argv[2]
+        os.makedirs(out, exist_ok=True)
+        R = Renderer()
+        f0 = to_png8(R.frame(0.0))
+        save_png(out + '/full.png', f0)
+        save_png(out + '/half.png', cv2.resize(f0, (1280, 800), interpolation=cv2.INTER_AREA))
+        for k, (x, y, w, h) in LM_CROPS.items():
+            save_png(out + '/crop_%s.png' % k, f0[y:y + h, x:x + w])
+        R.close()
     elif mode == 'sheet':
         out = sys.argv[2]
         os.makedirs(out, exist_ok=True)
@@ -1065,7 +1457,7 @@ def main():
         f0 = to_png8(R.frame(0.0))
         save_png(out + '/full.png', f0)
         save_png(out + '/half.png', cv2.resize(f0, (1280, 800), interpolation=cv2.INTER_AREA))
-        crops = dict(tower=(1500, 130, 1100, 700), cranes=(60, 250, 1100, 620), mid=(900, 380, 1100, 500),
+        crops = dict(tower=(900, 130, 1100, 700), left=(60, 250, 1100, 620), right=(1460, 300, 1100, 500),
                      deepL=(200, 700, 1100, 700), deepR=(1400, 800, 1100, 700), topbar=(700, 0, 1100, 300))
         for k, (x, y, w, h) in crops.items():
             save_png(out + '/crop_%s.png' % k, f0[y:y + h, x:x + w])
