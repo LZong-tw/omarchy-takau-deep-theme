@@ -2,7 +2,7 @@
 """Kaohsiung "Manhattan" from the Shoushan Lovers' Observatory -- animated wallpaper,
 drawn entirely by code (no photo pixels).
 
-Usage (python = the Python of a virtual environment with the packages in source/README.md):
+Usage (python = /home/lzong/.cache/takau-deep/venv/bin/python):
   render.py still  OUT.png [phase]     one 2560x1600 frame (8 bit, dithered)
   render.py sheet  OUTDIR              full still, half size, crops of the key areas
   render.py loop   OUTDIR              8 phases contact sheet + difference images
@@ -1651,8 +1651,18 @@ class Renderer:
             g = g * (1 - self.Af[y0:y1, x0:x1])
         F[y0:y1, x0:x1] += g[..., None] * np.asarray(col, f32)[None, None, :]
 
-    def draw_ship(self, F, spr, x, y, s, flip, fade, rip, wadd):
-        """x: centre, y: waterline row, s: scale."""
+    def lane_mask(self, yl):
+        """Columns where the waterline row is open water, softened: 0 where land is in the way."""
+        cache = self.__dict__.setdefault('_lane_masks', {})
+        if yl not in cache:
+            r = int(round(yl)) + 1 - self.wy0
+            m = self.bk.wmask[r].astype(f32)
+            m = cv2.GaussianBlur(m[None], (0, 0), 6.0, sigmaY=0.01)[0]
+            cache[yl] = np.clip((m - 0.35) / 0.5, 0.0, 1.0).astype(f32)
+        return cache[yl]
+
+    def draw_ship(self, F, spr, x, y, s, flip, fade, rip, wadd, cm=None):
+        """x: centre, y: waterline row, s: scale, cm: per-column visibility (the ship passing behind land)."""
         a8, e = spr
         tw, th = max(4, int(round(SPW * s * 3))), max(3, int(round(SPH * s * 3)))
         a = cv2.resize(a8, (tw, th), interpolation=cv2.INTER_AREA).astype(f32) / 255.0
@@ -1677,6 +1687,9 @@ class Renderer:
             return
         sa = a[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0][..., None]
         se = em[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0]
+        if cm is not None:
+            sa = sa * cm[None, cx0:cx1, None]
+            se = se * cm[None, cx0:cx1, None]
         vis = (1 - self.Af[cy0:cy1, cx0:cx1])[..., None]
         under = self.BG[cy0:cy1, cx0:cx1] + wadd(cy0, cy1, cx0, cx1)
         F[cy0:cy1, cx0:cx1] += (sa * (self.hullcol - under) + se) * vis
@@ -1696,6 +1709,9 @@ class Renderer:
         fall = np.exp(-dd / (rh * 0.45))
         dash = np.clip(0.62 + 0.18 * hi[sl] + 0.15 * lo[sl], 0.12, 1.3)
         vis = (self.w_vis[sl])
+        if cm is not None:
+            colsum = colsum * cm[cx0:cx1, None]
+            hull = hull * cm[cx0:cx1]
         refl = colsum[None, :, :] * (fall * dash)[..., None]
         shade = (hull[None, :] * np.exp(-dd / (6.0 * s + 2)) * 0.55)[..., None]
         F[ry0:ry1, cx0:cx1] += (refl - shade * wadd(ry0, ry1, cx0, cx1)) * vis
@@ -1715,33 +1731,30 @@ class Renderer:
             if a1 > a0 and b1 > b0:
                 out[a0 - y0:a1 - y0, b0 - x0:b1 - x0] = wat[a0 - wy0:a1 - wy0, b0 - wx0:b1 - wx0] * self.bk.wmask[a0 - wy0:a1 - wy0, b0:b1][..., None]
             return out
-        # ships on the channel: a straight course seen in perspective
-        P0 = np.array([1.03 * W, 944.0])
-        P1 = np.array([XVP + 26.0, 826.5])
-        s1 = 0.24
-        VP = P0 + (P1 - P0) / (1 - s1)
-        kq = 1 / s1 - 1
-        ships = []
-        for (n, dirn, spr, lane, off) in ((4, +1, 0, 0.0, 0.50), (3, -1, 1, 13.0, 0.36)):
+        # ships on the channel. The sprites are seen broadside, so each ship keeps one
+        # distance and moves along its own length, across the view: the near lane
+        # westbound (bow left), the far lane eastbound (bow right), drawn first. They come in past
+        # the right edge and leave behind the land at the left end of the water.
+        # Each ship moves one spacing per loop, so the loop is seamless.
+        for (yl, dirn, spr, n, off) in ((873.0, +1, 1, 3, 0.60), (905.0, -1, 0, 2, 0.15)):   # far lane first, so the near ships cover it
+            s = (yl - 789.4) / 154.6 * 1.12
+            cm = self.lane_mask(yl)
+            xa, xb = 1540.0, W + SPW * s * 0.6
             for i in range(n):
                 u = ((i + off + dirn * ph) / n) % 1.0
-                s = 1.0 / (1.0 + u * kq)
-                p = VP + (P0 - VP) * s
-                fade = sstep(0.0, 0.075, u) * sstep(1.0, 0.90, u)
-                # fade in again before the right edge
-                fade *= float(sstep(0.975 * W, 0.92 * W, p[0] + SPW * s * 0.5))
-                if fade > 0.003:
-                    ships.append((s * 1.12, p[0], p[1] + lane * s, spr, fade))
-        for (s, x, y, spr, fade) in sorted(ships):
-            self.draw_ship(F, self.sprites[spr], x, y, s, False, fade, rip, wadd)
-            # navigation lights that stay visible at any size, and a soft wake glint astern
-            kk = float(np.clip(1.4 - s, 0.5, 1.0)) * fade * 1.5
-            sg = max(0.85, 0.9 * s)
-            for (lx, ly, c, ii) in self.navl[spr]:
-                self.splat(F, x + (lx - SPW / 2) * s, y + (ly - SPWL) * s, sg, np.asarray(c, f32) * ii * kk)
-            xs_, dr = (x + SPW * s * 0.47, 1.0) if spr == 0 else (x - SPW * s * 0.47, -1.0)
-            for j in range(1, 7):
-                self.splat(F, xs_ + dr * j * 7.0 * s, y + 0.8, max(0.7, 1.1 * s), COOLW * (0.12 * fade * (1 - j / 7.0)))
+                x = xa + u * (xb - xa)
+                self.draw_ship(F, self.sprites[spr], x, yl, s, False, 1.0, rip, wadd, cm)
+                kk = float(np.clip(1.4 - s, 0.5, 1.0)) * 1.5
+                sg = max(0.85, 0.9 * s)
+                for (lx, ly, c, ii) in self.navl[spr]:
+                    lxx = x + (lx - SPW / 2) * s
+                    if 0 <= lxx < W:
+                        self.splat(F, lxx, yl + (ly - SPWL) * s, sg, np.asarray(c, f32) * ii * kk * float(cm[int(lxx)]))
+                xs_, dr = (x + SPW * s * 0.47, 1.0) if spr == 0 else (x - SPW * s * 0.47, -1.0)
+                for j in range(1, 7):
+                    wx = xs_ + dr * j * 7.0 * s
+                    if 0 <= wx < W:
+                        self.splat(F, wx, yl + 0.8, max(0.7, 1.1 * s), COOLW * (0.12 * (1 - j / 7.0)) * float(cm[int(wx)]))
         # one ship under way on the sea horizon
         for i in range(2):
             u = ((i + ph) / 2.0) % 1.0
